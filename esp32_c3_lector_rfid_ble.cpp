@@ -89,6 +89,8 @@ BLECharacteristic* pHidOutputReport = nullptr;
 volatile bool bleClienteConectado = false;
 bool bleClienteConectadoPrevio = false;
 volatile bool modoUartSolicitadoPorApp = false;
+volatile bool simRfidPendiente = false;
+char bufferSimRfid[24] = "";
 
 char caravanaPendiente[24] = "";
 char ultimaCaravanaEnviada[24] = "";
@@ -98,7 +100,7 @@ bool esperandoAckBalanza = false;
 bool esperandoPesaje = false;
 unsigned long tiempoLecturaRfid = 0;
 uint32_t contadorSecuencia = 0;
-uint32_t ultimaSecuenciaPesoProcesada = 0;
+uint32_t ultimaSecuenciaPesoProcesada = 0xFFFFFFFFUL;
 
 volatile bool nuevoPesoRecibido = false;
 volatile bool ackBalanzaRecibido = false;
@@ -152,7 +154,11 @@ class RxUartCallbacks : public BLECharacteristicCallbacks {
       String tag = valor.substring(4);
       tag.trim();
       if (tag.length() > 0) {
-        registrarNuevaCaravana(tag.c_str());
+        noInterrupts();
+        strncpy(bufferSimRfid, tag.c_str(), sizeof(bufferSimRfid) - 1);
+        bufferSimRfid[sizeof(bufferSimRfid) - 1] = '\0';
+        simRfidPendiente = true;
+        interrupts();
       }
     }
   }
@@ -265,13 +271,14 @@ void alRecibirEspNow(const uint8_t* mac, const uint8_t* datos, int longitud) {
 
   PaqueteGanado paqueteEntrante;
   memcpy(&paqueteEntrante, datos, sizeof(PaqueteGanado));
+  paqueteEntrante.rfid[sizeof(paqueteEntrante.rfid) - 1] = '\0';
   ultimoHeartbeatBalanza = millis();
   balanzaVistaAlgunaVez = true;
 
   if (paqueteEntrante.tipoMensaje == MSG_ACK_BALANZA_ONLINE) {
     ackBalanzaRecibido = true;
   } else if (paqueteEntrante.tipoMensaje == MSG_PESO_ESTABLE) {
-    if (paqueteEntrante.secuencia != ultimaSecuenciaPesoProcesada || paqueteEntrante.secuencia == 0) {
+    if (paqueteEntrante.secuencia != ultimaSecuenciaPesoProcesada) {
       ultimaSecuenciaPesoProcesada = paqueteEntrante.secuencia;
       memcpy((void*)&ultimoPaqueteRecibido, &paqueteEntrante, sizeof(PaqueteGanado));
       nuevoPesoRecibido = true;
@@ -596,6 +603,16 @@ void loop() {
       ultimaCaravanaEnviada[0] = '\0';
       registrarNuevaCaravana(rfidSimulado);
     }
+  }
+
+  if (simRfidPendiente) {
+    char tagSimLocal[24];
+    noInterrupts();
+    strncpy(tagSimLocal, bufferSimRfid, sizeof(tagSimLocal) - 1);
+    tagSimLocal[sizeof(tagSimLocal) - 1] = '\0';
+    simRfidPendiente = false;
+    interrupts();
+    registrarNuevaCaravana(tagSimLocal);
   }
 
   procesarEntradaUsbNoBloqueante();

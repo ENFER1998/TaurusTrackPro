@@ -4,7 +4,7 @@ try {
   importScripts("https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.sw.js");
 } catch (e) {}
 
-const CACHE_NAME = 'taurus-track-pro-v30';
+const CACHE_NAME = 'taurus-track-pro-v31';
 
 const STATIC_ASSETS = [
   './',
@@ -18,6 +18,24 @@ const STATIC_ASSETS = [
   'https://www.gstatic.com/firebasejs/10.8.1/firebase-auth-compat.js',
   'https://www.gstatic.com/firebasejs/10.8.1/firebase-firestore-compat.js'
 ];
+
+const NO_CACHE_HOST_SUFFIXES = [
+  'firestore.googleapis.com',
+  'identitytoolkit.googleapis.com',
+  'securetoken.googleapis.com',
+  'onesignal.com',
+  'script.google.com',
+  'script.googleusercontent.com'
+];
+
+function esHostNoCacheable(hostname) {
+  const host = String(hostname || '').toLowerCase();
+  return NO_CACHE_HOST_SUFFIXES.some((suffix) => host === suffix || host.endsWith('.' + suffix));
+}
+
+function esRespuestaCacheable(response) {
+  return response && response.status === 200 && (response.type === 'basic' || response.type === 'cors');
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -101,12 +119,7 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
 
   if (
-    url.origin.includes('firestore.googleapis.com') ||
-    url.origin.includes('identitytoolkit.googleapis.com') ||
-    url.origin.includes('securetoken.googleapis.com') ||
-    url.origin.includes('onesignal.com') ||
-    url.origin.includes('script.google.com') ||
-    url.origin.includes('script.googleusercontent.com') ||
+    esHostNoCacheable(url.hostname) ||
     url.pathname.includes('/channel') ||
     url.pathname.includes('/google.firestore.v1.')
   ) {
@@ -126,7 +139,7 @@ self.addEventListener('fetch', (event) => {
           const timeoutId = setTimeout(() => controller.abort(), 4500);
           const networkResponse = await fetch(event.request, { signal: controller.signal });
           clearTimeout(timeoutId);
-          if (networkResponse && networkResponse.status === 200) {
+          if (esRespuestaCacheable(networkResponse)) {
             const responseClone = networkResponse.clone();
             caches.open(CACHE_NAME).then((cache) => {
               cache.put(event.request, responseClone);
@@ -154,7 +167,7 @@ self.addEventListener('fetch', (event) => {
     caches.match(event.request).then((cachedResponse) => {
       if (cachedResponse) {
         fetch(event.request).then((networkResponse) => {
-          if (networkResponse && networkResponse.status === 200) {
+          if (esRespuestaCacheable(networkResponse)) {
             caches.open(CACHE_NAME).then((cache) => {
               cache.put(event.request, networkResponse);
             });
@@ -165,7 +178,7 @@ self.addEventListener('fetch', (event) => {
 
       return fetch(event.request)
         .then((networkResponse) => {
-          if (networkResponse && networkResponse.status === 200) {
+          if (esRespuestaCacheable(networkResponse)) {
             const responseClone = networkResponse.clone();
             caches.open(CACHE_NAME).then((cache) => {
               cache.put(event.request, responseClone);
@@ -177,7 +190,7 @@ self.addEventListener('fetch', (event) => {
           const reqUrl = event.request.url || '';
           const isImage = event.request.destination === 'image' ||
                           /\.(png|jpg|jpeg|gif|svg|ico|webp)$/i.test(reqUrl) ||
-                          reqUrl.includes('img.os-content.com');
+                          url.hostname === 'img.os-content.com';
 
           if (isImage) {
             const fallbackImg = await caches.match('gemini-svg.png');

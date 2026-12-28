@@ -1,6 +1,7 @@
 import asyncio
 from playwright.async_api import async_playwright
 import json
+import os
 from datetime import datetime, timedelta
 
 async def run():
@@ -24,8 +25,8 @@ async def run():
 
         # 1. Autenticación
         print("Authenticating SuperAdmin...")
-        await page_desktop.fill("#usuario", "enfer.ro.98@gmail.com")
-        await page_desktop.fill("#password", "enfer1998")
+        await page_desktop.fill("#usuario", os.environ["TAURUS_ADMIN_EMAIL"])
+        await page_desktop.fill("#password", os.environ["TAURUS_ADMIN_PASS"])
         await page_desktop.click("#btn-ingreso")
         await page_desktop.wait_for_timeout(4000)
 
@@ -141,8 +142,8 @@ async def run():
         await page_desktop.wait_for_timeout(2000)
 
         print("Authenticating Propietario Ganadero...")
-        await page_desktop.fill("#usuario", "ferrodriguez441@gmail.com")
-        await page_desktop.fill("#password", "123456")
+        await page_desktop.fill("#usuario", os.environ["TAURUS_DEMO_EMAIL"])
+        await page_desktop.fill("#password", os.environ["TAURUS_DEMO_PASS"])
         await page_desktop.click("#btn-ingreso")
         await page_desktop.wait_for_timeout(5000)
         await page_desktop.screenshot(path="artifacts/screenshots/F2_01_dashboard_completo.png")
@@ -183,7 +184,7 @@ async def run():
         await page_desktop.wait_for_timeout(1000)
         await page_desktop.fill("#op-nombre", "Peon Jules QA", force=True)
         await page_desktop.fill("#op-usu", "peon_jules", force=True)
-        await page_desktop.fill("#op-pass", "123456", force=True)
+        await page_desktop.fill("#op-pass", os.environ.get("TAURUS_PEON_PASS", "CHANGE_ME_STRONG"), force=True)
         await page_desktop.evaluate("""
             const chk = document.querySelectorAll('.chk-permiso');
             if (chk.length >= 4) {
@@ -237,8 +238,8 @@ async def run():
         await page_mobile.wait_for_timeout(2000)
 
         print("Authenticating Propietario Ganadero on Mobile...")
-        await page_mobile.fill("#usuario", "ferrodriguez441@gmail.com")
-        await page_mobile.fill("#password", "123456")
+        await page_mobile.fill("#usuario", os.environ["TAURUS_DEMO_EMAIL"])
+        await page_mobile.fill("#password", os.environ["TAURUS_DEMO_PASS"])
         await page_mobile.click("#btn-ingreso")
         await page_mobile.wait_for_timeout(5000)
 

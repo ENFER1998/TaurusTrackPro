@@ -3,8 +3,11 @@ const path = require('path');
 const fs = require('fs');
 
 app.commandLine.appendSwitch('enable-web-bluetooth');
-app.commandLine.appendSwitch('enable-experimental-web-platform-features');
 app.commandLine.appendSwitch('enable-features', 'WebBluetooth,WebBluetoothNewPermissionsBackend');
+
+const MAX_SAVE_FILE_BYTES = 50 * 1024 * 1024; // 50 MB
+const ALLOWED_NAVIGATION_HOSTS = new Set(['taurus-cbd59.firebaseapp.com']);
+const ALLOWED_EXTERNAL_HOSTS = new Set(['wa.me']);
 
 let mainWindow = null;
 let bleSelectCallback = null;
@@ -22,6 +25,15 @@ function limpiarSeleccionBlePendiente(cancelar = false) {
   } else if (!cancelar) {
     bleSelectCallback = null;
   }
+}
+
+function sanitizarNombreArchivo(nombreSugerido, extFinal) {
+  const base = path.basename(String(nombreSugerido || 'reporte-taurus'))
+    .replace(/[^a-zA-Z0-9_\-.]/g, '_')
+    .replace(/\.(pdf|xlsx|csv)$/i, '')
+    .slice(0, 120);
+  const limpio = base || 'reporte-taurus';
+  return `${limpio}.${extFinal}`;
 }
 
 function createWindow() {
@@ -42,19 +54,26 @@ function createWindow() {
 
   if (mainWindow.webContents.session && typeof mainWindow.webContents.session.setBluetoothPairingHandler === 'function') {
     mainWindow.webContents.session.setBluetoothPairingHandler((details, callback) => {
-      callback({ confirmed: true });
+      if (details && (details.pairingKind === 'confirm' || details.pairingKind === 'confirmPin')) {
+        callback({ confirmed: true });
+      } else {
+        callback({ confirmed: false });
+      }
     });
   }
 
   if (mainWindow.webContents.session) {
     mainWindow.webContents.session.on('will-download', (event, item) => {
-      const fileName = item.getFilename() || `Reporte_Taurus_${new Date().toISOString().slice(0, 10)}.pdf`;
+      const rawName = item.getFilename() || `Reporte_Taurus_${new Date().toISOString().slice(0, 10)}.pdf`;
+      const extMatch = path.extname(rawName).toLowerCase().replace('.', '');
+      const extFinal = ['pdf', 'xlsx', 'csv'].includes(extMatch) ? extMatch : 'pdf';
+      const fileName = sanitizarNombreArchivo(rawName, extFinal);
       const downloadsDir = app.getPath('downloads');
       item.setSaveDialogOptions({
         title: "Guardar Reporte Oficial Taurus",
         defaultPath: path.join(downloadsDir, fileName),
         filters: [
-          { name: 'Documentos PDF', extensions: ['pdf'] },
+          { name: `Documentos ${extFinal.toUpperCase()}`, extensions: [extFinal] },
           { name: 'Todos los archivos', extensions: ['*'] }
         ]
       });
@@ -85,28 +104,33 @@ function createWindow() {
           const cb = bleSelectCallback;
           bleSelectCallback = null;
           bleScanTimeout = null;
-
-          const conNombre = lista.find((d) => d.deviceName && !/^dispositivo desconocido|unknown/i.test(d.deviceName));
-          if (conNombre) {
-            try { cb(conNombre.deviceId); } catch (e) {}
-          } else {
-            try { cb(''); } catch (e) {}
-          }
+          console.log('[Electron BLE] Tiempo de búsqueda agotado sin encontrar dispositivos compatibles Taurus.');
+          try { cb(''); } catch (e) {}
         }
       }, 10000);
     }
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('https://wa.me/')) {
-      shell.openExternal(url);
-    }
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol === 'https:' && ALLOWED_EXTERNAL_HOSTS.has(parsed.hostname)) {
+        shell.openExternal(parsed.toString());
+      }
+    } catch (e) {}
     return { action: 'deny' };
   });
 
   mainWindow.webContents.on('will-navigate', (event, navigationUrl) => {
-    const parsedUrl = new URL(navigationUrl);
-    if (parsedUrl.protocol !== 'file:' && !navigationUrl.includes('taurus-cbd59.firebaseapp.com')) {
+    try {
+      const parsedUrl = new URL(navigationUrl);
+      const isAllowed =
+        parsedUrl.protocol === 'file:' ||
+        (parsedUrl.protocol === 'https:' && ALLOWED_NAVIGATION_HOSTS.has(parsedUrl.hostname));
+      if (!isAllowed) {
+        event.preventDefault();
+      }
+    } catch (e) {
       event.preventDefault();
     }
   });
@@ -119,25 +143,40 @@ ipcMain.handle('cancelar-busqueda-ble', async () => {
   return { success: true };
 });
 
-ipcMain.handle('guardar-reporte-local', async (event, { base64Data, nombreSugerido, extension }) => {
+ipcMain.handle('guardar-reporte-local', async (event, payload) => {
   try {
-    if (!mainWindow) throw new Error("Ventana no disponible");
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      throw new Error("Ventana no disponible");
+    }
+    if (!payload || typeof payload !== 'object') {
+      throw new Error("Solicitud inválida");
+    }
 
-    const nombreLimpio = path.basename(String(nombreSugerido || 'reporte-taurus')).replace(/[^a-zA-Z0-9_\-\.]/g, '_').replace(/\.(pdf|xlsx|csv)$/i, '');
+    const { base64Data, nombreSugerido, extension } = payload;
+    if (typeof base64Data !== 'string' || base64Data.length === 0) {
+      throw new Error("Datos de archivo inválidos");
+    }
+
     const extPermitidas = ['pdf', 'xlsx', 'csv'];
-    const extFinal = extPermitidas.includes(extension) ? extension : 'pdf';
+    const extNorm = String(extension || 'pdf').toLowerCase().trim();
+    const extFinal = extPermitidas.includes(extNorm) ? extNorm : 'pdf';
+    const nombreArchivo = sanitizarNombreArchivo(nombreSugerido, extFinal);
     const downloadsDir = app.getPath('downloads');
+
+    const cleanBase64 = base64Data.replace(/^data:[^;]+;base64,/, '');
+    const buffer = Buffer.from(cleanBase64, 'base64');
+    if (buffer.length === 0 || buffer.length > MAX_SAVE_FILE_BYTES) {
+      throw new Error("El tamaño del archivo no es válido o excede el límite permitido (50 MB).");
+    }
 
     const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
       title: "Guardar Reporte Oficial Taurus",
-      defaultPath: path.join(downloadsDir, `${nombreLimpio}.${extFinal}`),
+      defaultPath: path.join(downloadsDir, nombreArchivo),
       filters: [{ name: extFinal.toUpperCase(), extensions: [extFinal] }]
     });
 
     if (canceled || !filePath) return { success: false, reason: 'canceled' };
 
-    const cleanBase64 = String(base64Data || '').replace(/^data:[^;]+;base64,/, '');
-    const buffer = Buffer.from(cleanBase64, 'base64');
     await fs.promises.writeFile(filePath, buffer);
     return { success: true, path: filePath };
   } catch (err) {

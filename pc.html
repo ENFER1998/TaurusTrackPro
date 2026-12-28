@@ -2816,7 +2816,7 @@ const APPS_SCRIPT_NOTIFICACIONES = "https://script.google.com/macros/s/AKfycbyt8
                         }, 50);
                         return () => {};
                     },
-                    signInWithEmailAndPassword: (email) => Promise.resolve({ user: { email } }),
+                    signInWithEmailAndPassword: () => Promise.reject(new Error('Sin conexión con el servidor de autenticación.')),
                     signOut: () => Promise.resolve()
                 })
             };
@@ -2851,32 +2851,37 @@ const APPS_SCRIPT_NOTIFICACIONES = "https://script.google.com/macros/s/AKfycbyt8
             if (!Array.isArray(p) || p.length === 0) return;
 
             isSyncingPendientes = true;
+            const CHUNK_SIZE = 400;
             try {
-                const batch = db.batch();
                 const col = db.collection('estancias').doc(maestroId).collection('eventos');
-                const loteSync = [...p];
-                loteSync.forEach(item =>{
-                    if (!item || !item.id) return;
-                    const docRef = col.doc(item.id);
-                    if (item.accion === 'update' || item._operacion === 'update') {
-                        const updatePayload = {
-                            valor: item.valor || "",
-                            detalles: item.detalles || "",
-                            fecha: item.fecha || new Date().toISOString()
-                        };
-                        batch.update(docRef, updatePayload);
-                    } else {
-                        const cleanItem = { ...item };
-                        delete cleanItem._operacion;
-                        batch.set(docRef, cleanItem, { merge: true });
-                    }
-                });
-                await batch.commit();
+                const validItems = p.filter(item => item && item.id);
+                for (let i = 0; i < validItems.length; i += CHUNK_SIZE) {
+                    const chunk = validItems.slice(i, i + CHUNK_SIZE);
+                    const batch = db.batch();
+                    chunk.forEach(item => {
+                        const docRef = col.doc(String(item.id));
+                        if (item.accion === 'update' || item._operacion === 'update') {
+                            const updatePayload = {
+                                valor: item.valor || "",
+                                detalles: item.detalles || "",
+                                fecha: item.fecha || new Date().toISOString()
+                            };
+                            batch.set(docRef, updatePayload, { merge: true });
+                        } else {
+                            const cleanItem = { ...item };
+                            delete cleanItem._operacion;
+                            batch.set(docRef, cleanItem, { merge: true });
+                        }
+                    });
+                    await batch.commit();
 
-                let pRestantes = lsGet(pendKey, []);
-                let idsSincronizados = new Set(loteSync.map(x =>x.id));
-                let nuevosRestantes = pRestantes.filter(x =>!idsSincronizados.has(x.id));
-                lsSet(pendKey, nuevosRestantes);
+                    const pRestantes = lsGet(pendKey, []);
+                    const idsSincronizados = new Set(chunk.map(x => String(x.id)));
+                    const nuevosRestantes = Array.isArray(pRestantes)
+                        ? pRestantes.filter(x => x && x.id && !idsSincronizados.has(String(x.id)))
+                        : [];
+                    lsSet(pendKey, nuevosRestantes);
+                }
                 setEstadoRed(true, ' Conectado');
             } catch(err) {
                 console.warn("[Taurus Sync PC] Error sincronizando pendientes a Firestore:", err);
@@ -2898,8 +2903,7 @@ const APPS_SCRIPT_NOTIFICACIONES = "https://script.google.com/macros/s/AKfycbyt8
 
         try {
             db.settings({
-                cacheSizeBytes: firebase.firestore.CACHE_SIZE_UNLIMITED,
-                merge: true
+                cacheSizeBytes: firebase.firestore.CACHE_SIZE_UNLIMITED
             });
         } catch(e) {}
 
@@ -3459,7 +3463,7 @@ function procesarEventos() {
                 let cachedProfile = lsGet('tc_user_profile', null);
                 let mapPerfiles = lsGet('tc_perfiles_locales', {});
                 if (window._pendingLoginCreds && window._pendingLoginCreds.email === emailClean && window._pendingLoginCreds.password) {
-                    mapPerfiles[emailClean] = Object.assign({}, mapPerfiles[emailClean] || {}, { email: emailClean, password: window._pendingLoginCreds.password });
+                    mapPerfiles[emailClean] = Object.assign({}, mapPerfiles[emailClean] || {}, { email: emailClean }); delete mapPerfiles[emailClean].password;
                     lsSet('tc_perfiles_locales', mapPerfiles);
                     window._pendingLoginCreds = null;
                 }
@@ -4002,7 +4006,7 @@ function procesarEventos() {
                 window._pendingLoginCreds = { email: email, password: p };
                 await firebase.auth().signInWithEmailAndPassword(email, p);
                 let mapPerfiles = lsGet('tc_perfiles_locales', {});
-                mapPerfiles[email] = Object.assign({}, mapPerfiles[email] || {}, { email: email, password: p });
+                mapPerfiles[email] = Object.assign({}, mapPerfiles[email] || {}, { email: email }); delete mapPerfiles[email].password;
                 lsSet('tc_perfiles_locales', mapPerfiles);
                 localStorage.setItem('tc_ultimo_usuario', email);
                 localStorage.setItem('tc_sesion_activa', '1');
@@ -5161,7 +5165,7 @@ function procesarEventos() {
         function verHistorial() {
             verTrazabilidad_internal();
         }
-        function verTrazabilidad() { verHistorial(); }
+        function verTrazabilidad() { verTrazabilidad_internal(); }
         function verTrazabilidad_internal() {
             let rp = rpActivo;
             if (!rp || rp === '---' || rp.toLowerCase() === 'null') {
@@ -5185,7 +5189,7 @@ function procesarEventos() {
             if (!tb) return;
 
             if (filtrados.length === 0) {
-                tb.innerHTML = `<tr><td colspan="5" style="text-align:center; padding:25px; color:var(--text-muted);">Sin sucesos clínicos registrados para el RP ${rp}.</td></tr>`;
+                tb.innerHTML = `<tr><td colspan="5" style="text-align:center; padding:25px; color:var(--text-muted);">Sin sucesos clínicos registrados para el RP ${window.escapeHTML(rp)}.</td></tr>`;
                 return;
             }
 
@@ -5202,16 +5206,15 @@ function procesarEventos() {
 
                 h += `<tr>
                     <td style="white-space:nowrap;">${r.fecha ? new Date(r.fecha).toLocaleDateString() : "-"}</td>
-                    <td><strong>${r.accion || "-"}</strong></td>
-                    <td><span style="color:var(--primary); font-weight:bold;">${r.valor || "-"}</span>${detalleDiferencia}</td>
-                    <td style="font-size:12px; color:var(--text-muted);">${r.detalles || "-"}</td>
-                    <td><button type="button" class="btn-outline" style="padding:4px 10px; font-size:11px; background:var(--primary); color:white; border:none; border-radius:4px; font-weight:bold; cursor:pointer;" onclick="window.abrirEdicionRegistro('${regId}', ${idx})">Editar</button></td>
+                    <td><strong>${window.escapeHTML(r.accion || "-")}</strong></td>
+                    <td><span style="color:var(--primary); font-weight:bold;">${window.escapeHTML(r.valor || "-")}</span>${detalleDiferencia}</td>
+                    <td style="font-size:12px; color:var(--text-muted);">${window.escapeHTML(r.detalles || "-")}</td>
+                    <td><button type="button" class="btn-outline" style="padding:4px 10px; font-size:11px; background:var(--primary); color:white; border:none; border-radius:4px; font-weight:bold; cursor:pointer;" onclick="window.abrirEdicionRegistro('${window.escapeHTML(regId)}', ${idx})">Editar</button></td>
                 </tr>`;
             });
             tb.innerHTML = h;
         }
 
-        function verHistorial() { verTrazabilidad(); }
 
         window.abrirEdicionRegistro = function(id, idx) {
             let reg = null;
@@ -7745,7 +7748,7 @@ window.cerrarModal = cerrarModal; window.toggleTema = toggleTema;
                 window._pendingLoginCreds = { email: emailClean, password: pass };
                 await firebase.auth().signInWithEmailAndPassword(emailClean, pass);
                 let mapPerfiles = lsGet('tc_perfiles_locales', {});
-                mapPerfiles[emailClean] = Object.assign({}, mapPerfiles[emailClean] || {}, { email: emailClean, password: pass });
+                mapPerfiles[emailClean] = Object.assign({}, mapPerfiles[emailClean] || {}, { email: emailClean }); delete mapPerfiles[emailClean].password;
                 lsSet('tc_perfiles_locales', mapPerfiles);
                 localStorage.setItem('tc_ultimo_usuario', emailClean);
                 localStorage.setItem('tc_sesion_activa', '1');
@@ -8345,7 +8348,7 @@ window.cerrarModal = cerrarModal; window.toggleTema = toggleTema;
             const sel = document.getElementById('sel-cliente-masiva');
             sel.innerHTML = '<option value="">-- Elija la hacienda destino --</option>';
             clientesCache.forEach(c =>{
-                sel.innerHTML += `<option value="${c.maestroId}">${c.hacienda} (${c.usuario})</option>`;
+                sel.innerHTML += `<option value="${window.escapeHTML(c.maestroId)}">${window.escapeHTML(c.hacienda)} (${window.escapeHTML(c.usuario)})</option>`;
             });
         }
 
@@ -8441,7 +8444,7 @@ window.cerrarModal = cerrarModal; window.toggleTema = toggleTema;
             const sel = document.getElementById(id);
             if(!sel) return;
             sel.innerHTML = opc ? '<option value="">-- Dejar en blanco --</option>' : '<option value="">-- Seleccione columna --</option>';
-            headers.forEach(h =>{ sel.innerHTML += `<option value="${h}">${h}</option>`; });
+            headers.forEach(h =>{ sel.innerHTML += `<option value="${window.escapeHTML(h)}">${window.escapeHTML(h)}</option>`; });
         }
 
         function autoSeleccionarMapeo(id, opcionesBase) {
@@ -8576,24 +8579,38 @@ window.cerrarModal = cerrarModal; window.toggleTema = toggleTema;
         }
 
         async function enviarCargaMasivaEnBloques(mId, arr) {
-            const chunkSize = 450;
-            const col = db.collection("estancias").doc(mId).collection("eventos");
-            for (let i = 0; i < arr.length; i += chunkSize) {
-                const chunk = arr.slice(i, i + chunkSize);
-                toggleLoading(true, `Inyectando bloque ${Math.ceil((i+1)/chunkSize)}...`);
-                const batch = db.batch();
-                chunk.forEach(item =>{ batch.set(col.doc(), item); });
-                try {
-                    await batch.commit();
-                } catch (e) {
-                    toggleLoading(false);
-                    return mostrarToastAdmin(` Error en bloque`, true);
-                }
+            if (!Array.isArray(arr) || arr.length === 0) {
+                toggleLoading(false);
+                return mostrarToastAdmin(" No hay registros para importar", true);
             }
-            toggleLoading(false);
-            mostrarToastAdmin(" Importación masiva completada");
-            document.getElementById('archivo-excel').value = '';
-            datosArchivoCrudo = [];
+            const chunkSize = 400;
+            const col = db.collection("estancias").doc(mId).collection("eventos");
+            const totalBloques = Math.ceil(arr.length / chunkSize);
+            const batchId = 'batch_' + Date.now();
+            const datosConBatch = arr.map(item => ({ ...item, batch_id: batchId }));
+            let bloquesExitosos = 0;
+            try {
+                for (let i = 0; i < datosConBatch.length; i += chunkSize) {
+                    const chunk = datosConBatch.slice(i, i + chunkSize);
+                    const bloqueActual = Math.floor(i / chunkSize) + 1;
+                    toggleLoading(true, `Inyectando bloque ${bloqueActual} de ${totalBloques}...`);
+                    const batch = db.batch();
+                    chunk.forEach(item => { batch.set(col.doc(), item); });
+                    await batch.commit();
+                    bloquesExitosos++;
+                }
+                lsSet('tc_ultimo_batch', { mId: mId, batchId: batchId });
+                toggleLoading(false);
+                mostrarToastAdmin(` Importación masiva completada (${arr.length} eventos).`);
+                const elArch = document.getElementById('archivo-excel');
+                if (elArch) elArch.value = '';
+                datosArchivoCrudo = [];
+            } catch (e) {
+                toggleLoading(false);
+                console.error("[Carga Masiva PC Fallida]:", e);
+                if (bloquesExitosos > 0) lsSet('tc_ultimo_batch', { mId: mId, batchId: batchId });
+                mostrarToastAdmin(` Error en bloque ${bloquesExitosos + 1}.`, true);
+            }
         }
 
         async function deshacerUltimaImportacion() {
@@ -8644,7 +8661,7 @@ window.cerrarModal = cerrarModal; window.toggleTema = toggleTema;
             const valorPrevio = sel.value;
             sel.innerHTML = '<option value="">-- Selecciona una Hacienda --</option>';
             clientesCache.forEach(c =>{
-                sel.innerHTML += `<option value="${c.maestroId}">${c.hacienda} (${c.usuario})</option>`;
+                sel.innerHTML += `<option value="${window.escapeHTML(c.maestroId)}">${window.escapeHTML(c.hacienda)} (${window.escapeHTML(c.usuario)})</option>`;
             });
             if (valorPrevio) sel.value = valorPrevio;
         }
@@ -8702,7 +8719,7 @@ window.cerrarModal = cerrarModal; window.toggleTema = toggleTema;
                         const f = new Date(Number(bId));
                         labelLote = `Lote del ${f.toLocaleDateString()} ${f.toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})} (${bId.slice(-4)})`;
                     }
-                    selBatch.innerHTML += `<option value="${bId}">${labelLote}</option>`;
+                    selBatch.innerHTML += `<option value="${window.escapeHTML(bId)}">${window.escapeHTML(labelLote)}</option>`;
                 });
                 selBatch.disabled = (lotesDetectados.size === 0);
 
@@ -8719,7 +8736,7 @@ window.cerrarModal = cerrarModal; window.toggleTema = toggleTema;
                 toggleLoading(false);
                 console.error("Error al cargar eventos masivos:", err);
                 mostrarToastAdmin(" Error al consultar Firestore: " + err.message, true);
-                tbody.innerHTML = `<tr><td colspan="7" style="text-align: center; color: var(--danger); padding: 30px;">Error al obtener datos: ${err.message}</td></tr>`;
+                tbody.innerHTML = `<tr><td colspan="7" style="text-align: center; color: var(--danger); padding: 30px;">Error al obtener datos: ${window.escapeHTML(err.message)}</td></tr>`;
             }
         }
 
@@ -9296,7 +9313,7 @@ Se encontraron ${matches.length} registro(s) pertenecientes a la caravana "${car
                     <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px;">
                         <span style="font-size:11.5px; color:var(--muted); font-weight:700;">${window.escapeHTML(fStr)}</span>
                         <div style="display:flex; gap:6px;">
-                            <button type="button" class="btn-mini" onclick="window.abrirEdicionRegistro('${regId}', ${idx})" style="background:var(--secundario, #2563eb); color:white; border:none; padding:4px 10px; font-size:11px; border-radius:6px; font-weight:700; cursor:pointer;">Editar</button>
+                            <button type="button" class="btn-mini" onclick="window.abrirEdicionRegistro('${window.escapeHTML(regId)}', ${idx})" style="background:var(--secundario, #2563eb); color:white; border:none; padding:4px 10px; font-size:11px; border-radius:6px; font-weight:700; cursor:pointer;">Editar</button>
                             <button type="button" class="btn-mini" onclick="window.eliminarRegistroHistorial('${regId}', ${idx})" style="background:rgba(239,68,68,0.16); color:#ef4444; border:1px solid rgba(239,68,68,0.35); padding:4px 10px; font-size:11px; border-radius:6px; font-weight:700; cursor:pointer;">Eliminar</button>
                         </div>
                     </div>
@@ -12076,6 +12093,15 @@ Se encontraron ${matches.length} registro(s) pertenecientes a la caravana "${car
             try {
                 window._ultimoPDFGenerado = { fileName: fileName, size: pdfBlob ? pdfBlob.size : (dataUri ? dataUri.length : 0), dataUri: dataUri };
 
+                if (window.TaurusPdfBridge && typeof window.TaurusPdfBridge.savePdf === 'function' && dataUri) {
+                    const base64CleanAndroid = dataUri.split(',')[1] || dataUri;
+                    window.TaurusPdfBridge.savePdf(base64CleanAndroid, fileName);
+                    if (typeof window.mostrarToast === 'function') {
+                        window.mostrarToast("Informe PDF guardado en el dispositivo.");
+                    }
+                    return true;
+                }
+
                 if (window.taurusNative && typeof window.taurusNative.guardarArchivoLocal === 'function' && dataUri) {
                     const base64Clean = dataUri.split(',')[1] || dataUri;
                     window.taurusNative.guardarArchivoLocal(base64Clean, fileName.replace(/\.pdf$/i, ''), 'pdf')
@@ -12087,31 +12113,35 @@ Se encontraron ${matches.length} registro(s) pertenecientes a la caravana "${car
                     return true;
                 }
 
+                let descargaLanzada = false;
                 if (pdfBlob && window.URL && typeof window.URL.createObjectURL === 'function') {
-                    const blobUrl = window.URL.createObjectURL(pdfBlob);
-                    const link = document.createElement('a');
-                    link.href = blobUrl;
-                    link.download = fileName;
-                    link.style.display = 'none';
-                    document.body.appendChild(link);
-                    link.click();
-                    setTimeout(() => {
-                        try { link.remove(); window.URL.revokeObjectURL(blobUrl); } catch(e) {}
-                    }, 4000);
-                } else if (doc && typeof doc.save === 'function') {
-                    doc.save(fileName);
+                    try {
+                        const blobUrl = window.URL.createObjectURL(pdfBlob);
+                        const link = document.createElement('a');
+                        link.href = blobUrl;
+                        link.download = fileName;
+                        link.style.display = 'none';
+                        document.body.appendChild(link);
+                        link.click();
+                        descargaLanzada = true;
+                        setTimeout(() => {
+                            try { link.remove(); window.URL.revokeObjectURL(blobUrl); } catch(e) {}
+                        }, 4000);
+                    } catch(e) {}
                 }
 
-                const ua = navigator.userAgent || '';
-                const esAndroid = /Android/i.test(ua);
-                if ((esAndroid || desdeBotonModal) && dataUri) {
-                    const linkData = document.createElement('a');
-                    linkData.href = dataUri;
-                    linkData.download = fileName;
-                    linkData.style.display = 'none';
-                    document.body.appendChild(linkData);
-                    linkData.click();
-                    setTimeout(() => { try { linkData.remove(); } catch(e) {} }, 2000);
+                if (!descargaLanzada) {
+                    if (dataUri) {
+                        const linkData = document.createElement('a');
+                        linkData.href = dataUri;
+                        linkData.download = fileName;
+                        linkData.style.display = 'none';
+                        document.body.appendChild(linkData);
+                        linkData.click();
+                        setTimeout(() => { try { linkData.remove(); } catch(e) {} }, 2000);
+                    } else if (doc && typeof doc.save === 'function') {
+                        doc.save(fileName);
+                    }
                 }
 
                 if (typeof window.mostrarToast === 'function') {

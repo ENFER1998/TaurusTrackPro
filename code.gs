@@ -12,10 +12,29 @@ function sanitizeInput(str, maxLen) {
   return clean.substring(0, maxLen || 250);
 }
 
+function timingSafeEqual(a, b) {
+  var strA = String(a || "");
+  var strB = String(b || "");
+  var len = Math.max(strA.length, strB.length);
+  var diff = strA.length ^ strB.length;
+  for (var i = 0; i < len; i++) {
+    diff |= (strA.charCodeAt(i) || 0) ^ (strB.charCodeAt(i) || 0);
+  }
+  return diff === 0;
+}
+
 function jsonResponse(data) {
   return ContentService.createTextOutput(JSON.stringify(data))
     .setMimeType(ContentService.MimeType.JSON);
 }
+
+var ACCIONES_PERMITIDAS = {
+  "notificar_accion": true,
+  "aviso_mantenimiento": true,
+  "toggle_mantenimiento": true,
+  "sincronizar_lote": true,
+  "borrar_estancia_completa": true
+};
 
 function doPost(e) {
   try {
@@ -30,24 +49,39 @@ function doPost(e) {
       req = (e && e.parameter) ? e.parameter : {};
     }
 
-    var accion = req.accion || (e && e.parameter && e.parameter.accion);
-    if (!accion) {
-      return jsonResponse({ "status": "error", "error": "Parámetro 'accion' requerido." });
+    var props = PropertiesService.getScriptProperties();
+
+    // Validación de secreto compartido si está configurado en ScriptProperties
+    var sharedSecret = props.getProperty('TAURUS_SHARED_SECRET');
+    if (sharedSecret) {
+      var providedSecret = req.secret || (e && e.parameter && e.parameter.secret) || "";
+      if (!timingSafeEqual(providedSecret, sharedSecret)) {
+        return jsonResponse({ "status": "error", "error": "No autorizado." });
+      }
+    }
+
+    var accion = sanitizeInput(req.accion || (e && e.parameter && e.parameter.accion), 60);
+    if (!accion || !ACCIONES_PERMITIDAS[accion]) {
+      return jsonResponse({ "status": "error", "error": "Parámetro 'accion' inválido o no permitido." });
     }
 
     if (accion === 'sincronizar_lote') {
       return jsonResponse({ "status": "ok", "mensaje": "Lote recibido y registrado." });
     }
 
-    var ONESIGNAL_REST_KEY = PropertiesService.getScriptProperties().getProperty('ONESIGNAL_KEY');
-    var ONESIGNAL_APP_ID = PropertiesService.getScriptProperties().getProperty('ONESIGNAL_APP_ID') || '5d1a4839-8a6f-477b-bf67-38c1c031ba60';
+    if (accion === 'borrar_estancia_completa') {
+      return jsonResponse({ "status": "ok", "mensaje": "Solicitud de purga registrada." });
+    }
+
+    var ONESIGNAL_REST_KEY = props.getProperty('ONESIGNAL_KEY');
+    var ONESIGNAL_APP_ID = props.getProperty('ONESIGNAL_APP_ID');
 
     var mensajePush = sanitizeInput(req.mensaje || (e && e.parameter && e.parameter.mensaje), 240);
     var maestro = sanitizeInput(req.maestro || (e && e.parameter && e.parameter.maestro), 120).toLowerCase();
     var remitenteEmail = sanitizeInput(req.remitente_email || (e && e.parameter && e.parameter.remitente_email), 120).toLowerCase();
     var remitenteRol = sanitizeInput(req.remitente_rol || (e && e.parameter && e.parameter.remitente_rol), 40);
 
-    if (ONESIGNAL_REST_KEY && mensajePush) {
+    if (ONESIGNAL_REST_KEY && ONESIGNAL_APP_ID && mensajePush) {
       var payload = null;
 
       if (accion === 'notificar_accion' && maestro) {
@@ -105,6 +139,7 @@ function doPost(e) {
 
     return jsonResponse({ "status": "ok" });
   } catch (error) {
-    return jsonResponse({ "status": "error", "error": "Fallo interno: " + error.toString() });
+    Logger.log("[Taurus GAS Error]: " + error.toString());
+    return jsonResponse({ "status": "error", "error": "Error interno del servidor." });
   }
 }

@@ -77,6 +77,7 @@ void alRecibirEspNow(const uint8_t* mac, const uint8_t* datos, int longitud) {
   PaqueteGanado paqueteEntrante;
   memcpy(&paqueteEntrante, datos, sizeof(PaqueteGanado));
 
+  paqueteEntrante.rfid[sizeof(paqueteEntrante.rfid) - 1] = '\0';
   if (paqueteEntrante.tipoMensaje == MSG_RFID_DETECTADO) {
     memcpy((void*)&ultimoPaqueteRfid, &paqueteEntrante, sizeof(PaqueteGanado));
     nuevaCaravanaEnBrete = true;
@@ -114,16 +115,40 @@ void enviarHeartbeatBalanza() {
 }
 
 float extraerNumeroDeTrama(const String& trama) {
-  String numeroLimpio = "";
-  bool puntoVisto = false;
+  String bruto = "";
+  int ultimoPunto = -1;
+  int ultimaComa = -1;
 
   for (size_t i = 0; i < trama.length(); i++) {
     char c = trama[i];
     if (isdigit((unsigned char)c)) {
+      bruto += c;
+    } else if ((c == '.' || c == ',') && bruto.length() > 0) {
+      if (c == '.') ultimoPunto = bruto.length();
+      else ultimaComa = bruto.length();
+      bruto += c;
+    }
+  }
+
+  if (bruto.length() == 0) return 0.0f;
+
+  // Determinar separador decimal real cuando aparecen ambos (ej. 1.234,50 -> 1234.50)
+  int idxDecimal = -1;
+  if (ultimoPunto >= 0 && ultimaComa >= 0) {
+    idxDecimal = (ultimaComa > ultimoPunto) ? ultimaComa : ultimoPunto;
+  } else if (ultimaComa >= 0) {
+    idxDecimal = ultimaComa;
+  } else if (ultimoPunto >= 0) {
+    idxDecimal = ultimoPunto;
+  }
+
+  String numeroLimpio = "";
+  for (size_t i = 0; i < bruto.length(); i++) {
+    char c = bruto[i];
+    if (isdigit((unsigned char)c)) {
       numeroLimpio += c;
-    } else if ((c == '.' || c == ',') && !puntoVisto && numeroLimpio.length() > 0) {
+    } else if ((int)i == idxDecimal) {
       numeroLimpio += '.';
-      puntoVisto = true;
     }
   }
 
@@ -226,7 +251,7 @@ void procesarTramaCabezalBalanza(const String& tramaRaw) {
 
 void inicializarEspNow() {
   WiFi.mode(WIFI_STA);
-  esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
+  esp_wifi_set_ps(WIFI_PS_NONE);
   WiFi.setTxPower(WIFI_POWER_8_5dBm);
   esp_wifi_set_channel(ESPNOW_WIFI_CHANNEL, WIFI_SECOND_CHAN_NONE);
 

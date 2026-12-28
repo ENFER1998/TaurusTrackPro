@@ -1,4 +1,5 @@
 import asyncio
+import os
 from playwright.async_api import async_playwright
 
 async def run():
@@ -15,8 +16,8 @@ async def run():
         await page.wait_for_timeout(2000)
 
         print("Authenticating in mobile...")
-        await page.fill("#usuario", "ferrodriguez441@gmail.com")
-        await page.fill("#password", "123456")
+        await page.fill("#usuario", os.environ["TAURUS_DEMO_EMAIL"])
+        await page.fill("#password", os.environ["TAURUS_DEMO_PASS"])
         await page.click("#btn-ingreso")
         await page.wait_for_timeout(4000)
 

@@ -3,67 +3,121 @@ service cloud.firestore {
   match /databases/{database}/documents {
 
     function isAuthenticated() {
-      return request.auth != null;
+      return request.auth != null && request.auth.token.email != null;
+    }
+
+    function authEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    function userDocPath(email) {
+      return /databases/$(database)/documents/usuarios/$(email);
+    }
+
+    function hasUserProfile() {
+      return isAuthenticated() && exists(userDocPath(authEmail()));
+    }
+
+    function currentUserData() {
+      return get(userDocPath(authEmail())).data;
     }
 
     function isSuperAdmin() {
       return isAuthenticated() && (
-        request.auth.token.email == 'enfer.ro.98@gmail.com' ||
-        get(/databases/$(database)/documents/usuarios/$(request.auth.token.email)).data.rol == 'SuperAdmin'
+        authEmail() == 'enfer.ro.98@gmail.com' ||
+        (hasUserProfile() && currentUserData().rol == 'SuperAdmin')
       );
     }
 
+    function isOwnerOfEstancia(maestroId) {
+      return isAuthenticated() && (
+        authEmail() == maestroId.lower() ||
+        (hasUserProfile() &&
+         currentUserData().maestroId == maestroId &&
+         currentUserData().rol in ['Propietario', 'DuenoSecundario'])
+      );
+    }
+
+    function belongsToEstancia(maestroId) {
+      return isAuthenticated() && (
+        authEmail() == maestroId.lower() ||
+        (hasUserProfile() &&
+         currentUserData().maestroId == maestroId &&
+         currentUserData().activo != false)
+      );
+    }
+
+    function isNotEscalatingRole() {
+      return !('rol' in request.resource.data) ||
+        !(request.resource.data.rol in ['SuperAdmin', 'Admin']);
+    }
+
     match /usuarios/{userEmail} {
-
-      allow read: if isAuthenticated();
-
-      allow write: if isSuperAdmin() || (
+      // Aislamiento estricto multi-inquilino: cada usuario solo lee su propio perfil
+      // o el propietario/dueño secundario lee únicamente a los operarios de su estancia.
+      allow read: if isSuperAdmin() || (
         isAuthenticated() && (
+          authEmail() == userEmail.lower() ||
+          (resource != null && resource.data.maestroId == authEmail()) ||
+          (resource != null && isOwnerOfEstancia(resource.data.maestroId))
+        )
+      );
 
+      // Creación: solo SuperAdmin o el propietario de la estancia creando operarios
+      // sin poder auto-asignarse roles privilegiados ni cambiar el maestroId.
+      allow create: if isSuperAdmin() || (
+        isAuthenticated() &&
+        isNotEscalatingRole() &&
+        request.resource.data.maestroId == authEmail() &&
+        (hasUserProfile() && currentUserData().rol in ['Propietario', 'DuenoSecundario'])
+      );
+
+      // Actualización: no se permite escalar rol ni reasignar maestroId a otra estancia.
+      // Nota de migración: una vez movidas las acciones "Ghost" a Cloud Functions / Admin SDK,
+      // descomentá la validación para prohibir definitivamente el campo 'password':
+      //   && !request.resource.data.keys().hasAny(['password'])
+      allow update: if isSuperAdmin() || (
+        isAuthenticated() && (
           (
-            request.auth.token.email == userEmail &&
-            (resource == null || !request.resource.data.diff(resource.data).affectedKeys().hasAny(['rol']) ||
-             (request.resource.data.rol != 'SuperAdmin' && request.resource.data.rol != 'Admin'))
+            authEmail() == userEmail.lower() &&
+            !request.resource.data.diff(resource.data).affectedKeys().hasAny(['rol', 'maestroId', 'vencimiento', 'features'])
           ) ||
-
-          (
-            request.resource.data.maestroId == request.auth.token.email &&
-            request.resource.data.rol != 'SuperAdmin' &&
-            request.resource.data.rol != 'Admin'
-          ) ||
-
           (
             resource != null &&
-            resource.data.maestroId == request.auth.token.email
+            isOwnerOfEstancia(resource.data.maestroId) &&
+            isNotEscalatingRole() &&
+            request.resource.data.maestroId == resource.data.maestroId &&
+            !request.resource.data.diff(resource.data).affectedKeys().hasAny(['vencimiento', 'features'])
           )
         )
+      );
+
+      // Eliminación: solo SuperAdmin o el propietario eliminando operarios de su estancia.
+      allow delete: if isSuperAdmin() || (
+        isAuthenticated() &&
+        resource != null &&
+        authEmail() != userEmail.lower() &&
+        isOwnerOfEstancia(resource.data.maestroId)
       );
     }
 
     match /estancias/{maestroId} {
-
-      allow read, write: if isSuperAdmin() || (
-        isAuthenticated() && (
-          request.auth.token.email == maestroId ||
-          get(/databases/$(database)/documents/usuarios/$(request.auth.token.email)).data.maestroId == maestroId
-        )
-      );
+      allow read: if isSuperAdmin() || belongsToEstancia(maestroId);
+      allow write: if isSuperAdmin() || isOwnerOfEstancia(maestroId);
 
       match /eventos/{eventoId} {
-        allow read, write: if isSuperAdmin() || (
-          isAuthenticated() && (
-            request.auth.token.email == maestroId ||
-            get(/databases/$(database)/documents/usuarios/$(request.auth.token.email)).data.maestroId == maestroId
-          )
-        );
+        allow read, create, update, delete: if isSuperAdmin() || belongsToEstancia(maestroId);
       }
     }
 
     match /sistema/{documentId} {
-
       allow read: if isAuthenticated();
-
       allow write: if isSuperAdmin();
+    }
+
+    // Denegación explícita por defecto para cualquier otra ruta no declarada.
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }
